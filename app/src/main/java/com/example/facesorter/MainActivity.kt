@@ -177,6 +177,69 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             appendLog("Session 載入成功！來源資料夾找到 ${imageFiles.size} 張圖片（下一步接 SCRFD 偵測輸出）")
+			
+			val knownDb = withContext(Dispatchers.IO) {
+                buildKnownEmbeddings(knownUri)
+            }
+            appendLog("KnownFaces 建庫完成：${knownDb.size} 人")
+
+            data class PhotoItem(val doc: DocumentFile, val emb: FloatArray?)
+            val items = ArrayList<PhotoItem>()
+
+            for ((idx, file) in imageFiles.withIndex()) {
+                val bmp = withContext(Dispatchers.IO) { engine.decodeScaledBitmap(file.uri) }
+                if (bmp == null) {
+                    items.add(PhotoItem(file, null))
+                    continue
+                }
+                val faces = withContext(Dispatchers.IO) { engine.detectFaces(bmp) }
+                val bestEmb = withContext(Dispatchers.IO) {
+                    val largest = faces.maxByOrNull { it.right - it.left }
+                    largest?.let { engine.extractEmbedding(bmp, it) }
+                }
+                bmp.recycle()
+                items.add(PhotoItem(file, bestEmb))
+                if ((idx + 1) % 5 == 0 || idx == imageFiles.lastIndex) {
+                    appendLog("已辨識 ${idx + 1}/${imageFiles.size}")
+                }
+            }
+
+            // 未知人物收集並做連通分群（A..Z -> AA）
+            val unknownIndices = ArrayList<Int>()
+            val unknownEmbeddings = ArrayList<FloatArray>()
+            val matchedFolders = Array(items.size) { LinkedHashSet<String>() }
+
+            items.forEachIndexed { i, item ->
+                val emb = item.emb
+                if (emb == null) {
+                    matchedFolders[i].add("No_Face")
+                } else {
+                    val hits = knownDb.filter { (_, refVec) -> engine.cosineSim(emb, refVec) >= 0.45f }
+                    if (hits.isNotEmpty()) {
+                        hits.forEach { (name, _) -> matchedFolders[i].add(name) }
+                    } else {
+                        unknownIndices.add(i)
+                        unknownEmbeddings.add(emb)
+                    }
+                }
+            }
+
+            if (unknownEmbeddings.isNotEmpty()) {
+                val clusterIds = engine.clusterUnknown(unknownEmbeddings, 0.48f)
+                clusterIds.forEachIndexed { k, cid ->
+                    val folderCode = engine.indexToCode(cid)
+                    matchedFolders[unknownIndices[k]].add(folderCode)
+                }
+            }
+
+            withContext(Dispatchers.IO) {
+                items.forEachIndexed { i, item ->
+                    for (folder in matchedFolders[i]) {
+                        engine.copyFileToFolder(item.doc, outputDir, folder)
+                    }
+                }
+            }
+            appendLog("整理完成！共處理 ${imageFiles.size} 張照片")
         }
     }
 
@@ -214,6 +277,35 @@ class MainActivity : AppCompatActivity() {
 			null
 		}
 	}
+	
+	private fun buildKnownEmbeddings(knownUri: Uri?): List<Pair<String, FloatArray>> {
+        if (knownUri == null) return emptyList()
+        val root = DocumentFile.fromTreeUri(this, knownUri) ?: return emptyList()
+        val result = ArrayList<Pair<String, FloatArray>>()
+
+        for (child in root.listFiles()) {
+            if (!child.isDirectory) continue
+            val personName = child.name ?: continue
+            val vecs = ArrayList<FloatArray>()
+            for (img in child.listFiles()) {
+                if (!img.isFile) continue
+                val bmp = engine.decodeScaledBitmap(img.uri) ?: continue
+                val faces = engine.detectFaces(bmp)
+                val largest = faces.maxByOrNull { it.right - it.left }
+                val emb = largest?.let { engine.extractEmbedding(bmp, it) }
+                bmp.recycle()
+                if (emb != null) vecs.add(emb)
+            }
+            if (vecs.isNotEmpty()) {
+                val dim = vecs.first().size
+                val avg = FloatArray(dim)
+                for (v in vecs) for (d in 0 until dim) avg[d] += v[d]
+                for (d in 0 until dim) avg[d] /= vecs.size
+                result.add(personName to engine.l2Normalize(avg))
+            }
+        }
+        return result
+    }
 	
     override fun onDestroy() {
         engine.close()

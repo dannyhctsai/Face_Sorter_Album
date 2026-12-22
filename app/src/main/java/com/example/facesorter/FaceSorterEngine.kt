@@ -233,4 +233,180 @@ class FaceSorterEngine(
         }
         return outFile
     }
+	
+	private data class CandidateFace(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val score: Float,
+        val landmarks5: FloatArray
+    )
+	
+	fun detectFaces(bitmap: Bitmap, scoreThreshold: Float = 0.5f, iouThreshold: Float = 0.4f): List<DetectedFace> {
+        val session = detSession ?: return emptyList()
+        val inputName = session.inputNames.iterator().next()
+
+        // 統一縮放成 640x640（等比 letterbox），方便對齊標準 SCRFD stride 8/16/32
+        val targetSize = 640
+        val scale = min(targetSize.toFloat() / bitmap.width, targetSize.toFloat() / bitmap.height)
+        val scaledW = max(1, (bitmap.width * scale).toInt())
+        val scaledH = max(1, (bitmap.height * scale).toInt())
+        val padX = (targetSize - scaledW) * 0.5f
+        val padY = (targetSize - scaledH) * 0.5f
+
+        val canvasBitmap = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(canvasBitmap)
+        canvas.drawColor(android.graphics.Color.BLACK)
+        val resized = Bitmap.createScaledBitmap(bitmap, scaledW, scaledH, true)
+        canvas.drawBitmap(resized, padX, padY, null)
+        if (resized != bitmap) resized.recycle()
+
+        val candidates = ArrayList<CandidateFace>()
+        val inputTensor = bitmapToNchwTensor(canvasBitmap, mean = 127.5f, std = 128.0f)
+        canvasBitmap.recycle()
+
+        inputTensor.use { tensor ->
+            session.run(mapOf(inputName to tensor)).use { outputs ->
+                val strides = intArrayOf(8, 16, 32)
+                val numAnchors = 2
+
+                // 依各 stride 預期列數收集 scores / bboxes / kps
+                val scoreMap = HashMap<Int, FloatArray>()
+                val bboxMap = HashMap<Int, FloatArray>()
+                val kpsMap = HashMap<Int, FloatArray>()
+
+                for (i in 0 until outputs.size()) {
+                    val info = outputs[i].info as? ai.onnxruntime.TensorInfo ?: continue
+                    val shape = info.shape
+                    val flat = flattenFloatOutput(outputs[i].value) ?: continue
+
+                    for (stride in strides) {
+                        val cols = (targetSize / stride) * (targetSize / stride) * numAnchors
+                        val rows = if (shape.size >= 2 && shape[shape.size - 1] in listOf(1L, 4L, 10L)) {
+                            flat.size / shape[shape.size - 1].toInt()
+                        } else {
+                            flat.size
+                        }
+                        if (rows == cols) {
+                            val featDim = flat.size / cols
+                            when (featDim) {
+                                1 -> if (!scoreMap.containsKey(stride)) scoreMap[stride] = flat
+                                4 -> if (!bboxMap.containsKey(stride)) bboxMap[stride] = flat
+                                10 -> if (!kpsMap.containsKey(stride)) kpsMap[stride] = flat
+                            }
+                        }
+                    }
+                }
+
+                for (stride in strides) {
+                    val scores = scoreMap[stride] ?: continue
+                    val bboxes = bboxMap[stride] ?: continue
+                    val kps = kpsMap[stride]
+
+                    val featW = targetSize / stride
+                    val featH = targetSize / stride
+                    var idx = 0
+
+                    for (y in 0 until featH) {
+                        for (x in 0 until featW) {
+                            for (a in 0 until numAnchors) {
+                                val score = scores[idx]
+                                if (score >= scoreThreshold) {
+                                    val cx = x * stride.toFloat()
+                                    val cy = y * stride.toFloat()
+                                    val s = stride.toFloat()
+
+                                    val x1 = cx - bboxes[idx * 4 + 0] * s
+                                    val y1 = cy - bboxes[idx * 4 + 1] * s
+                                    val x2 = cx + bboxes[idx * 4 + 2] * s
+                                    val y2 = cy + bboxes[idx * 4 + 3] * s
+
+                                    val lm = FloatArray(10)
+                                    if (kps != null) {
+                                        for (k in 0 until 5) {
+                                            lm[k * 2] = (cx + kps[idx * 10 + k * 2] * s - padX) / scale
+                                            lm[k * 2 + 1] = (cy + kps[idx * 10 + k * 2 + 1] * s - padY) / scale
+                                        }
+                                    } else {
+                                        // 若模型未輸出 kps，退回 bbox 估算 5 點
+                                        lm[0] = (x1 + (x2 - x1) * 0.35f - padX) / scale
+                                        lm[1] = (y1 + (y2 - y1) * 0.38f - padY) / scale
+                                        lm[2] = (x1 + (x2 - x1) * 0.65f - padX) / scale
+                                        lm[3] = (y1 + (y2 - y1) * 0.38f - padY) / scale
+                                        lm[4] = (x1 + (x2 - x1) * 0.50f - padX) / scale
+                                        lm[5] = (y1 + (y2 - y1) * 0.55f - padY) / scale
+                                        lm[6] = (x1 + (x2 - x1) * 0.38f - padX) / scale
+                                        lm[7] = (y1 + (y2 - y1) * 0.78f - padY) / scale
+                                        lm[8] = (x1 + (x2 - x1) * 0.62f - padX) / scale
+                                        lm[9] = (y1 + (y2 - y1) * 0.78f - padY) / scale
+                                    }
+
+                                    val origLeft = ((x1 - padX) / scale).coerceIn(0f, bitmap.width.toFloat())
+                                    val origTop = ((y1 - padY) / scale).coerceIn(0f, bitmap.height.toFloat())
+                                    val origRight = ((x2 - padX) / scale).coerceIn(0f, bitmap.width.toFloat())
+                                    val origBottom = ((y2 - padY) / scale).coerceIn(0f, bitmap.height.toFloat())
+
+                                    candidates.add(CandidateFace(origLeft, origTop, origRight, origBottom, score, lm))
+                                }
+                                idx++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val kept = nms(candidates, iouThreshold)
+        val minWidth = bitmap.width * config.minFaceWidthRatio
+        return kept.filter { (it.right - it.left) >= minWidth }
+            .map { DetectedFace(it.left, it.top, it.right, it.bottom, it.landmarks5) }
+    }
+
+    private fun flattenFloatOutput(value: Any?): FloatArray? = when (value) {
+        is FloatArray -> value
+        is Array<*> -> {
+            val out = ArrayList<Float>()
+            fun walk(node: Any?) {
+                when (node) {
+                    is FloatArray -> for (v in node) out.add(v)
+                    is Array<*> -> for (child in node) walk(child)
+                }
+            }
+            walk(value)
+            out.toFloatArray()
+        }
+        else -> null
+    }
+
+    private fun nms(items: List<CandidateFace>, iouThreshold: Float): List<CandidateFace> {
+        val sorted = items.sortedByDescending { it.score }
+        val selected = ArrayList<CandidateFace>()
+        val suppressed = BooleanArray(sorted.size)
+
+        for (i in sorted.indices) {
+            if (suppressed[i]) continue
+            val a = sorted[i]
+            selected.add(a)
+            val areaA = max(0f, a.right - a.left) * max(0f, a.bottom - a.top)
+
+            for (j in (i + 1) until sorted.size) {
+                if (suppressed[j]) continue
+                val b = sorted[j]
+                val interL = max(a.left, b.left)
+                val interT = max(a.top, b.top)
+                val interR = min(a.right, b.right)
+                val interB = min(a.bottom, b.bottom)
+                val interW = max(0f, interR - interL)
+                val interH = max(0f, interB - interT)
+                val interArea = interW * interH
+                val areaB = max(0f, b.right - b.left) * max(0f, b.bottom - b.top)
+                val union = areaA + areaB - interArea
+                if (union > 1e-6f && (interArea / union) >= iouThreshold) {
+                    suppressed[j] = true
+                }
+            }
+        }
+        return selected
+    }
 }
