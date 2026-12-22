@@ -134,11 +134,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runSortingTest() {
-        val pair = resolveModelFiles()
-        if (pair == null) {
-            appendLog("錯誤：模型檔案不齊全")
-            return
-        }
+        val pair = withContext(Dispatchers.IO) {
+			prepareModelsInPrivateDir(knownUri) ?: resolveModelFiles()
+		}
+		if (pair == null) {
+			appendLog("錯誤：無法從 SAF 複製模型到私有目錄，請先選含 det_10g.onnx 與 w600k_r50.onnx 的資料夾")
+			return@launch
+		}
         val inUri = inputUri
         val outUri = outputUri
         if (inUri == null || outUri == null) {
@@ -175,7 +177,38 @@ class MainActivity : AppCompatActivity() {
     private fun appendLog(msg: String) {
         logText.append("$msg\n")
     }
+	
+	private fun prepareModelsInPrivateDir(knownTreeUri: Uri?): Pair<File, File>? {
+		val targetDir = File(filesDir, "models").apply { mkdirs() }
+		val required = listOf("det_10g.onnx", "w600k_r50.onnx")
 
+		if (knownTreeUri != null) {
+			val tree = DocumentFile.fromTreeUri(this, knownTreeUri)
+			if (tree != null) {
+				for (name in required) {
+					val outFile = File(targetDir, name)
+					val doc = tree.findFile(name)
+					if (doc != null && doc.isFile) {
+						val docLen = doc.length()
+						if (!outFile.exists() || (docLen > 0 && outFile.length() != docLen)) {
+							contentResolver.openInputStream(doc.uri)?.use { input ->
+								outFile.outputStream().use { output -> input.copyTo(output) }
+							}
+						}
+					}
+				}
+			}
+		}
+
+		val det = File(targetDir, "det_10g.onnx")
+		val rec = File(targetDir, "w600k_r50.onnx")
+		return if (det.exists() && det.length() > 0L && rec.exists() && rec.length() > 0L) {
+			det to rec
+		} else {
+			null
+		}
+	}
+	
     override fun onDestroy() {
         engine.close()
         super.onDestroy()
