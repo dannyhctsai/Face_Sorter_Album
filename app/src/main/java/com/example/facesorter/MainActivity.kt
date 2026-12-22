@@ -134,13 +134,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runSortingTest() {
-        val pair = withContext(Dispatchers.IO) {
-			prepareModelsInPrivateDir(knownUri) ?: resolveModelFiles()
-		}
-		if (pair == null) {
-			appendLog("錯誤：無法從 SAF 複製模型到私有目錄，請先選含 det_10g.onnx 與 w600k_r50.onnx 的資料夾")
-			return@launch
-		}
         val inUri = inputUri
         val outUri = outputUri
         if (inUri == null || outUri == null) {
@@ -149,6 +142,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            appendLog("準備模型檔案中...")
+            val pairResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    prepareModelsInPrivateDir(knownUri) ?: resolveModelFiles()
+                }
+            }
+            val pair = pairResult.getOrNull()
+            if (pair == null) {
+                val reason = pairResult.exceptionOrNull()?.message
+                appendLog("錯誤：無法準備模型檔案${if (reason != null) " ($reason)" else ""}")
+                return@launch
+            }
+
             appendLog("載入 ONNX Session 中...")
             val loadResult = withContext(Dispatchers.IO) {
                 runCatching { engine.loadModelsFromFiles(pair.first, pair.second) }
