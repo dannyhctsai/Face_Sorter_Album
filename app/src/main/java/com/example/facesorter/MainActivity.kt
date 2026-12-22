@@ -176,7 +176,6 @@ class MainActivity : AppCompatActivity() {
                     f.isFile && (f.name?.lowercase()?.matches(Regex(".*\\.(jpg|jpeg|png|webp)$")) == true)
                 }
             }
-            appendLog("Session 載入成功！來源資料夾找到 ${imageFiles.size} 張圖片（下一步接 SCRFD 偵測輸出）")
 			
 			val knownDb = withContext(Dispatchers.IO) {
                 buildKnownEmbeddings(knownUri)
