@@ -35,4 +35,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+	implementation("androidx.documentfile:documentfile:1.0.1")
 }
