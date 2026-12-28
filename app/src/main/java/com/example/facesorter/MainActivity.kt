@@ -142,7 +142,7 @@ class MainActivity : AppCompatActivity() {
         hudView = FaceHudView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                420
+                460
             ).apply { topMargin = 20 }
         }
         root.addView(hudView)
@@ -574,7 +574,7 @@ class FaceHudView(context: Context) : View(context) {
             y += step
         }
 
-        val boxSize = min(h - 60f, 200f)
+        val boxSize = min(h - 48f, 240f)
         val boxLeft = 24f
         val boxTop = (h - boxSize) * 0.5f
         val boxRect = RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize)
@@ -582,7 +582,7 @@ class FaceHudView(context: Context) : View(context) {
         currentThumb?.let { bmp ->
             canvas.drawBitmap(bmp, null, boxRect, null)
         }
-        drawCornerBrackets(canvas, boxRect, 28f)
+        drawCornerBrackets(canvas, boxRect, 32f)
 
         if (isScanning) {
             val lineY = boxRect.top + boxRect.height() * scanProgress
@@ -591,10 +591,11 @@ class FaceHudView(context: Context) : View(context) {
 
         val infoX = boxRect.right + 24f
         val maxChars = max(10, ((w - infoX - 24f) / 14f).toInt())
-        canvas.drawText("TARGET // ${statusTag.take(maxChars)}", infoX, boxTop + 34f, textPaint)
-        canvas.drawText("SIM    // ${"%.2f".format(similarity)}", infoX, boxTop + 76f, subTextPaint)
-        canvas.drawText("FILE   // ${fileLabel.take(maxChars)}", infoX, boxTop + 118f, subTextPaint)
-        canvas.drawText("MODE   // SAF MOVE", infoX, boxTop + 160f, subTextPaint)
+        val textStartY = boxTop + 36f
+        canvas.drawText("TARGET // ${statusTag.take(maxChars)}", infoX, textStartY, textPaint)
+        canvas.drawText("SIM    // ${"%.2f".format(similarity)}", infoX, textStartY + 42f, subTextPaint)
+        canvas.drawText("FILE   // ${fileLabel.take(maxChars)}", infoX, textStartY + 84f, subTextPaint)
+        canvas.drawText("MODE   // SAF MOVE", infoX, textStartY + 126f, subTextPaint)
     }
 
     private fun drawCornerBrackets(canvas: Canvas, rect: RectF, len: Float) {
