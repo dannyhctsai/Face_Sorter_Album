@@ -438,9 +438,13 @@ class FaceSorterEngine(
         }
 
         // 2. 備援：複製到 primaryFolder 後刪除原檔
-        if (!copyFileToFolder(sourceDoc, outputRootDoc, primaryFolder)) return false
-
-        return try {
+        val copyOk = runCatching {
+            copyFileToFolder(sourceDoc, outputRootDoc, primaryFolder)
+            true
+        }.getOrDefault(false)
+        if (!copyOk) return false
+		
+		return try {
             sourceDoc.delete() || android.provider.DocumentsContract.deleteDocument(resolver, srcUri)
         } catch (_: Exception) {
             false
