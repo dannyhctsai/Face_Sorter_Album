@@ -409,4 +409,41 @@ class FaceSorterEngine(
         }
         return selected
     }
+	
+	fun moveFileToFolders(
+        context: android.content.Context,
+        sourceDoc: androidx.documentfile.provider.DocumentFile,
+        sourceParentDoc: androidx.documentfile.provider.DocumentFile?,
+        outputRootDoc: androidx.documentfile.provider.DocumentFile,
+        targetFolders: Collection<String>
+    ): Boolean {
+        val primaryFolder = targetFolders.firstOrNull() ?: return false
+        val resolver = context.contentResolver
+        val srcUri = sourceDoc.uri
+        val srcParentUri = sourceParentDoc?.uri
+        val dstFolderDoc = outputRootDoc.findFile(primaryFolder)
+            ?: outputRootDoc.createDirectory(primaryFolder)
+            ?: return false
+
+        // 1. 優先走 SAF 原生移動（命中多人時只移往第一個目標資料夾）
+        if (srcParentUri != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            try {
+                val moved = android.provider.DocumentsContract.moveDocument(
+                    resolver, srcUri, srcParentUri, dstFolderDoc.uri
+                )
+                if (moved != null) return true
+            } catch (_: Exception) {
+                // 部分 Provider 不支援跨樹／同樹 moveDocument，改走下方備援
+            }
+        }
+
+        // 2. 備援：複製到 primaryFolder 後刪除原檔
+        if (!copyFileToFolder(sourceDoc, outputRootDoc, primaryFolder)) return false
+
+        return try {
+            sourceDoc.delete() || android.provider.DocumentsContract.deleteDocument(resolver, srcUri)
+        } catch (_: Exception) {
+            false
+        }
+    }
 }
