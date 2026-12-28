@@ -31,16 +31,21 @@ import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class PickTarget { KNOWN, INPUT, OUTPUT }
+    private enum class PickTarget { MODELS, KNOWN, INPUT, OUTPUT }
 
     private companion object {
         const val PREFS_NAME = "face_sorter_prefs"
+        const val KEY_MODELS_URI = "models_uri"
         const val KEY_KNOWN_URI = "known_uri"
         const val KEY_INPUT_URI = "input_uri"
         const val KEY_OUTPUT_URI = "output_uri"
+
+        const val DET_MODEL_NAME = "det_10g.onnx"
+        val REC_MODEL_CANDIDATES = listOf("w600k_r50.onnx", "w600k_mbf.onnx")
     }
 
     private var currentTarget: PickTarget? = null
+    private var modelsUri: Uri? = null
     private var knownUri: Uri? = null
     private var inputUri: Uri? = null
     private var outputUri: Uri? = null
@@ -63,6 +68,11 @@ class MainActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         when (currentTarget) {
+            PickTarget.MODELS -> {
+                modelsUri = uri
+                prefs.edit().putString(KEY_MODELS_URI, uri.toString()).apply()
+                importModelsFromTree(uri)
+            }
             PickTarget.KNOWN -> {
                 knownUri = uri
                 prefs.edit().putString(KEY_KNOWN_URI, uri.toString()).apply()
@@ -78,6 +88,7 @@ class MainActivity : AppCompatActivity() {
             null -> Unit
         }
         refreshFolderSummary()
+        checkLocalModels()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,6 +116,10 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
+        addBtn("0. 選擇模型資料夾並匯入私有空間") {
+            currentTarget = PickTarget.MODELS
+            folderPicker.launch(modelsUri)
+        }
         addBtn("1. 選擇 KnownFaces 資料夾（可略過）") {
             currentTarget = PickTarget.KNOWN
             folderPicker.launch(knownUri)
@@ -154,9 +169,85 @@ class MainActivity : AppCompatActivity() {
 
     private fun restoreSavedUris() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        modelsUri = prefs.getString(KEY_MODELS_URI, null)?.let(Uri::parse)
         knownUri = prefs.getString(KEY_KNOWN_URI, null)?.let(Uri::parse)
         inputUri = prefs.getString(KEY_INPUT_URI, null)?.let(Uri::parse)
         outputUri = prefs.getString(KEY_OUTPUT_URI, null)?.let(Uri::parse)
+    }
+
+    private fun importModelsFromTree(treeUri: Uri) {
+        lifecycleScope.launch {
+            appendLog("匯入模型至私有空間中...")
+            val result = withContext(Dispatchers.IO) {
+                runCatching { copyModelsToPrivateDir(treeUri) }
+            }
+            val pair = result.getOrNull()
+            if (pair != null) {
+                appendLog("模型匯入完成：${pair.first.name}, ${pair.second.name}")
+            } else {
+                appendLog("模型匯入失敗：請確認資料夾內有 $DET_MODEL_NAME 與辨識模型")
+            }
+            checkLocalModels()
+        }
+    }
+
+    private fun copyModelsToPrivateDir(treeUri: Uri): Pair<File, File>? {
+        val tree = DocumentFile.fromTreeUri(this, treeUri) ?: return null
+        val targetDir = File(filesDir, "models").apply { mkdirs() }
+
+        val detDoc = tree.findFile(DET_MODEL_NAME)
+        val recDoc = REC_MODEL_CANDIDATES.mapNotNull { tree.findFile(it) }.firstOrNull { it.isFile }
+        if (detDoc == null || !detDoc.isFile || recDoc == null) return null
+
+        val detOut = copyDocIfChanged(detDoc, File(targetDir, DET_MODEL_NAME)) ?: return null
+        val recName = recDoc.name ?: REC_MODEL_CANDIDATES.first()
+        val recOut = copyDocIfChanged(recDoc, File(targetDir, recName)) ?: return null
+        return detOut to recOut
+    }
+
+    private fun copyDocIfChanged(doc: DocumentFile, outFile: File): File? {
+        val docLen = doc.length()
+        if (outFile.exists() && outFile.length() > 0L && (docLen <= 0L || outFile.length() == docLen)) {
+            return outFile
+        }
+        val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
+        return try {
+            contentResolver.openInputStream(doc.uri)?.use { input ->
+                tmpFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            if (tmpFile.length() <= 0L) {
+                tmpFile.delete()
+                return null
+            }
+            if (outFile.exists()) outFile.delete()
+            if (tmpFile.renameTo(outFile)) outFile else null
+        } catch (_: Exception) {
+            tmpFile.delete()
+            null
+        }
+    }
+
+    /**
+     * 只回傳 app 私有目錄內已驗證的模型檔，避免在 Scoped Storage 下直接將 Download 路徑交給 ORT。
+     */
+    private fun resolvePrivateModelFiles(): Pair<File, File>? {
+        val dir = File(filesDir, "models")
+        val det = File(dir, DET_MODEL_NAME)
+        val rec = REC_MODEL_CANDIDATES.map { File(dir, it) }.firstOrNull { it.exists() && it.length() > 0L }
+        return if (det.exists() && det.length() > 0L && rec != null) {
+            det to rec
+        } else {
+            null
+        }
+    }
+
+    private fun checkLocalModels() {
+        val pair = resolvePrivateModelFiles()
+        statusText.text = if (pair != null) {
+            "模型就緒（私有空間）\nDET: ${pair.first.name} | REC: ${pair.second.name}"
+        } else {
+            "尚未匯入模型！請按「0. 選擇模型資料夾並匯入私有空間」"
+        }
     }
 
     private fun createKnownFacesTemplate() {
@@ -178,62 +269,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resolveModelFiles(): Pair<File, File>? {
-        val searchDirs = listOf(
-            File("/storage/emulated/0/Download/models"),
-            File(filesDir, "models")
-        )
-        val recCandidates = listOf("w600k_r50.onnx", "w600k_mbf.onnx")
-        for (dir in searchDirs) {
-            val det = File(dir, "det_10g.onnx")
-            val rec = recCandidates.map { File(dir, it) }.firstOrNull { it.exists() && it.length() > 0L }
-            if (det.exists() && det.length() > 0L && rec != null) {
-                return det to rec
-            }
-        }
-        return null
-    }
-
-    private fun prepareModelsInPrivateDir(knownTreeUri: Uri?): Pair<File, File>? {
-        val targetDir = File(filesDir, "models").apply { mkdirs() }
-        val required = listOf("det_10g.onnx", "w600k_r50.onnx")
-        if (knownTreeUri != null) {
-            val tree = DocumentFile.fromTreeUri(this, knownTreeUri)
-            if (tree != null) {
-                for (name in required) {
-                    val outFile = File(targetDir, name)
-                    val doc = tree.findFile(name)
-                    if (doc != null && doc.isFile) {
-                        val docLen = doc.length()
-                        if (!outFile.exists() || (docLen > 0 && outFile.length() != docLen)) {
-                            contentResolver.openInputStream(doc.uri)?.use { input ->
-                                outFile.outputStream().use { output -> input.copyTo(output) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        val det = File(targetDir, "det_10g.onnx")
-        val rec = File(targetDir, "w600k_r50.onnx")
-        return if (det.exists() && det.length() > 0L && rec.exists() && rec.length() > 0L) {
-            det to rec
-        } else {
-            null
-        }
-    }
-
-    private fun checkLocalModels() {
-        val pair = resolveModelFiles()
-        statusText.text = if (pair != null) {
-            "模型就緒\nDET: ${pair.first.name} | REC: ${pair.second.name}"
-        } else {
-            "找不到模型！請確認 /storage/emulated/0/Download/models/ 內有 det_10g.onnx 與 w600k_r50.onnx"
-        }
-    }
-
     private fun refreshFolderSummary() {
         logText.text = buildString {
+            appendLine("Models URI: ${modelsUri ?: "未設定（僅使用已匯入私有模型）"}")
             appendLine("KnownFaces: ${knownUri ?: "未選擇（純自動分群模式）"}")
             appendLine("來源相簿: ${inputUri ?: "未選擇"}")
             appendLine("輸出資料夾: ${outputUri ?: "未選擇"}")
@@ -251,13 +289,17 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             hudView.setScanning(true)
-            appendLog("準備模型檔案中...")
-            val pairResult = withContext(Dispatchers.IO) {
-                runCatching { prepareModelsInPrivateDir(kUri) ?: resolveModelFiles() }
+            appendLog("準備私有空間模型中...")
+
+            val pair = withContext(Dispatchers.IO) {
+                val existing = resolvePrivateModelFiles()
+                if (existing != null) return@withContext existing
+                val mUri = modelsUri ?: return@withContext null
+                copyModelsToPrivateDir(mUri)
             }
-            val pair = pairResult.getOrNull()
+
             if (pair == null) {
-                appendLog("錯誤：無法準備模型檔案")
+                appendLog("錯誤：私有空間找不到模型，請先按「0. 選擇模型資料夾並匯入私有空間」")
                 hudView.setScanning(false)
                 return@launch
             }
@@ -341,7 +383,10 @@ class MainActivity : AppCompatActivity() {
                     matchedFolders[i].add("No_Face")
                     noFaceCount++
                 } else {
-                    val hits = knownDb.filter { (_, refVec) -> engine.cosineSim(emb, refVec) >= 0.45f }
+                    val hits = knownDb
+                        .map { (name, refVec) -> name to engine.cosineSim(emb, refVec) }
+                        .filter { (_, sim) -> sim >= 0.45f }
+                        .sortedByDescending { (_, sim) -> sim }
                     if (hits.isNotEmpty()) {
                         hits.forEach { (name, _) -> matchedFolders[i].add(name) }
                         knownHitsCount++
@@ -464,12 +509,12 @@ class FaceHudView(context: Context) : View(context) {
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#00F0FF")
-        textSize = 30f
+        textSize = 24f
         typeface = Typeface.MONOSPACE
     }
     private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#C9D1D9")
-        textSize = 24f
+        textSize = 20f
         typeface = Typeface.MONOSPACE
     }
 
@@ -529,26 +574,27 @@ class FaceHudView(context: Context) : View(context) {
             y += step
         }
 
-        val boxSize = min(h - 70f, 260f)
-        val boxLeft = 28f
-        val boxTop = (h - boxSize) * 0.5f + 10f
+        val boxSize = min(h - 60f, 200f)
+        val boxLeft = 24f
+        val boxTop = (h - boxSize) * 0.5f
         val boxRect = RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize)
 
         currentThumb?.let { bmp ->
             canvas.drawBitmap(bmp, null, boxRect, null)
         }
-        drawCornerBrackets(canvas, boxRect, 32f)
+        drawCornerBrackets(canvas, boxRect, 28f)
 
         if (isScanning) {
             val lineY = boxRect.top + boxRect.height() * scanProgress
             canvas.drawLine(boxRect.left, lineY, boxRect.right, lineY, scanLinePaint)
         }
 
-        val infoX = boxRect.right + 28f
-        canvas.drawText("TARGET // $statusTag", infoX, boxTop + 36f, textPaint)
-        canvas.drawText("SIM    // ${"%.2f".format(similarity)}", infoX, boxTop + 84f, subTextPaint)
-        canvas.drawText("FILE   // ${fileLabel.take(22)}", infoX, boxTop + 132f, subTextPaint)
-        canvas.drawText("MODE   // SAF MOVE", infoX, boxTop + 180f, subTextPaint)
+        val infoX = boxRect.right + 24f
+        val maxChars = max(10, ((w - infoX - 24f) / 14f).toInt())
+        canvas.drawText("TARGET // ${statusTag.take(maxChars)}", infoX, boxTop + 34f, textPaint)
+        canvas.drawText("SIM    // ${"%.2f".format(similarity)}", infoX, boxTop + 76f, subTextPaint)
+        canvas.drawText("FILE   // ${fileLabel.take(maxChars)}", infoX, boxTop + 118f, subTextPaint)
+        canvas.drawText("MODE   // SAF MOVE", infoX, boxTop + 160f, subTextPaint)
     }
 
     private fun drawCornerBrackets(canvas: Canvas, rect: RectF, len: Float) {
