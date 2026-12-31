@@ -383,8 +383,8 @@ class MainActivity : AppCompatActivity() {
                 val bestSim = bestHit?.let { engine.cosineSim(emb!!, it.second) } ?: 0f
                 val tag = when {
                     largest == null -> "NO_FACE"
-                    bestHit != null && bestSim >= 0.45f -> "MATCH: ${bestHit.first}"
-                    else -> "SCANNING"
+					bestHit != null && bestSim >= 0.45f -> "MATCH: ${bestHit.first}"
+					else -> "SCANNING"
                 }
                 hudView.updateScan(crop, file.name ?: "", tag, bestSim)
 
@@ -411,7 +411,9 @@ class MainActivity : AppCompatActivity() {
                         .filter { (_, sim) -> sim >= 0.45f }
                         .sortedByDescending { (_, sim) -> sim }
                     if (hits.isNotEmpty()) {
-                        hits.forEach { (name, _) -> matchedFolders[i].add(name) }
+                        hits.forEach { (name, _) ->
+                            matchedFolders[i].add(toOutputFolderName(name))
+                        }
                         knownHitsCount++
                     } else {
                         unknownIndices.add(i)
@@ -450,6 +452,10 @@ class MainActivity : AppCompatActivity() {
             )
         }
     }
+	
+	private fun toOutputFolderName(knownPersonName: String): String {
+		return if (knownPersonName.endsWith("o")) knownPersonName else "${knownPersonName}o"
+	}
 
     private fun cropFaceThumbnail(src: Bitmap, face: DetectedFace): Bitmap {
         val padW = (face.right - face.left) * 0.2f
