@@ -29,6 +29,7 @@ import java.util.LinkedHashSet
 import kotlin.math.max
 import kotlin.math.min
 
+
 class MainActivity : AppCompatActivity() {
 
     private enum class PickTarget { MODELS, KNOWN, INPUT, OUTPUT }
@@ -54,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hudView: FaceHudView
     private lateinit var logText: TextView
     private lateinit var engine: FaceSorterEngine
+	private lateinit var btnCreateTemplate: Button
 
     private val folderPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -74,9 +76,10 @@ class MainActivity : AppCompatActivity() {
                 importModelsFromTree(uri)
             }
             PickTarget.KNOWN -> {
-                knownUri = uri
-                prefs.edit().putString(KEY_KNOWN_URI, uri.toString()).apply()
-            }
+				knownUri = uri
+				prefs.edit().putString(KEY_KNOWN_URI, uri.toString()).apply()
+				updateTemplateButtonVisibility()
+			}
             PickTarget.INPUT -> {
                 inputUri = uri
                 prefs.edit().putString(KEY_INPUT_URI, uri.toString()).apply()
@@ -117,27 +120,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         addBtn("0. 選擇模型資料夾並匯入私有空間") {
-            currentTarget = PickTarget.MODELS
-            folderPicker.launch(modelsUri)
-        }
-        addBtn("1. 選擇 KnownFaces 資料夾（可略過）") {
-            currentTarget = PickTarget.KNOWN
-            folderPicker.launch(knownUri)
-        }
-        addBtn("1b. 在輸出目錄建立 KnownFaces 範本") {
-            createKnownFacesTemplate()
-        }
-        addBtn("2. 選擇來源相簿資料夾") {
-            currentTarget = PickTarget.INPUT
-            folderPicker.launch(inputUri)
-        }
-        addBtn("3. 選擇輸出資料夾") {
-            currentTarget = PickTarget.OUTPUT
-            folderPicker.launch(outputUri)
-        }
-        addBtn("4. 開始辨識並移動整理") {
-            runSortingPipeline()
-        }
+			currentTarget = PickTarget.MODELS
+			folderPicker.launch(modelsUri)
+		}
+		addBtn("1. 選擇 KnownFaces 資料夾（可略過）") {
+			currentTarget = PickTarget.KNOWN
+			folderPicker.launch(knownUri)
+		}
+		btnCreateTemplate = Button(this).apply {
+			text = "在 KnownFaces 內建立範本"
+			visibility = View.GONE
+			setOnClickListener { createKnownFacesTemplate() }
+		}
+		root.addView(btnCreateTemplate)
+		addBtn("2. 選擇來源相簿資料夾") {
+			currentTarget = PickTarget.INPUT
+			folderPicker.launch(inputUri)
+		}
+		addBtn("3. 選擇輸出資料夾") {
+			currentTarget = PickTarget.OUTPUT
+			folderPicker.launch(outputUri)
+		}
+		addBtn("4. 開始辨識並移動整理") {
+			runSortingPipeline()
+		}
 
         hudView = FaceHudView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -163,17 +169,21 @@ class MainActivity : AppCompatActivity() {
         root.addView(scroll)
 
         setContentView(root)
-        checkLocalModels()
-        refreshFolderSummary()
+        updateTemplateButtonVisibility()
+		checkLocalModels()
+		refreshFolderSummary()
+		
     }
 
     private fun restoreSavedUris() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        modelsUri = prefs.getString(KEY_MODELS_URI, null)?.let(Uri::parse)
-        knownUri = prefs.getString(KEY_KNOWN_URI, null)?.let(Uri::parse)
-        inputUri = prefs.getString(KEY_INPUT_URI, null)?.let(Uri::parse)
-        outputUri = prefs.getString(KEY_OUTPUT_URI, null)?.let(Uri::parse)
-    }
+		val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+		modelsUri = prefs.getString(KEY_MODELS_URI, null)?.let(Uri::parse)
+		knownUri = prefs.getString(KEY_KNOWN_URI, null)?.let(Uri::parse)
+		inputUri = prefs.getString(KEY_INPUT_URI, null)?.let(Uri::parse)
+		outputUri = prefs.getString(KEY_OUTPUT_URI, null)?.let(Uri::parse)
+	}
+	
+	
 
     private fun importModelsFromTree(treeUri: Uri) {
         lifecycleScope.launch {
@@ -249,25 +259,38 @@ class MainActivity : AppCompatActivity() {
             "尚未匯入模型！請按「0. 選擇模型資料夾並匯入私有空間」"
         }
     }
+	
+	private fun updateTemplateButtonVisibility() {
+		btnCreateTemplate.visibility = if (knownUri != null) View.VISIBLE else View.GONE
+	}
 
     private fun createKnownFacesTemplate() {
-        val out = outputUri ?: run {
-            appendLog("請先選擇輸出資料夾，再建立 KnownFaces 範本")
-            return
-        }
-        val outDoc = DocumentFile.fromTreeUri(this, out) ?: return
-        val knownDir = outDoc.findFile("KnownFaces") ?: outDoc.createDirectory("KnownFaces")
-        if (knownDir != null) {
-            if (knownDir.findFile("範例_請改名") == null) {
-                knownDir.createDirectory("範例_請改名")
-            }
-            knownUri = knownDir.uri
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString(KEY_KNOWN_URI, knownDir.uri.toString()).apply()
-            refreshFolderSummary()
-            appendLog("已建立 KnownFaces 範本資料夾，放入 2～5 張清晰人臉照後即可重新辨識")
-        }
-    }
+		val kUri = knownUri ?: run {
+			appendLog("請先完成「1. 選擇 KnownFaces 資料夾」")
+			updateTemplateButtonVisibility()
+			return
+		}
+
+		val knownDir = DocumentFile.fromTreeUri(this, kUri)
+		if (knownDir == null || !knownDir.exists() || !knownDir.isDirectory) {
+			appendLog("無法開啟 KnownFaces 資料夾，請重新選擇")
+			return
+		}
+		if (!knownDir.canWrite()) {
+			appendLog("KnownFaces 資料夾沒有寫入權限，請重新授權")
+			return
+		}
+
+		if (knownDir.findFile("範例_請改名") == null) {
+			val created = knownDir.createDirectory("範例_請改名")
+			if (created == null) {
+				appendLog("建立範本資料夾失敗")
+				return
+			}
+		}
+
+		appendLog("已在 KnownFaces 內建立「範例_請改名」範本，放入 2～5 張清晰人臉照後即可重新辨識")
+	}
 
     private fun refreshFolderSummary() {
         logText.text = buildString {
